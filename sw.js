@@ -2,7 +2,7 @@
 'use strict';
 const scope = new URL(self.registration.scope);
 const prefix = 'the-archive-pwa:' + scope.pathname + ':';
-const CACHE = prefix + 'v1';
+const CACHE = prefix + 'v2-gis';
 const assets = ['offline.html','manifest.webmanifest','icons/icon-192.png','icons/icon-512.png','icons/apple-touch-icon.png','icons/icon-maskable-512.png'].map(path => new URL(path,scope).href);
 const offline = new URL('offline.html',scope).href;
 self.addEventListener('install', event => {
