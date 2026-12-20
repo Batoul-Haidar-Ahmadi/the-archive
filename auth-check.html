@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>The Archive · Login check</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#18252c;color:#f2ead7;font:16px/1.5 system-ui,sans-serif;padding:20px}main{max-width:620px;margin:auto}h1{font-size:1.4rem;margin:0 0 6px;color:#e2c18c}p{margin:8px 0 18px;color:#d2c7b4}#status{margin:14px 0;background:#293940;padding:12px;border:1px solid #6e806d}ol{margin:0;padding:0;list-style:none}li{display:grid;grid-template-columns:1fr auto;gap:4px 12px;border-bottom:1px solid #4d5657;padding:12px 0}small{grid-column:1/-1;overflow-wrap:anywhere;color:#ded4c0}.pass{color:#a4d8ae}.fail{color:#ffb2a3}.pending{color:#ffdc99}.skip{color:#a8b3b6}button{border:1px solid #d6b783;background:#d6b783;color:#17242a;padding:10px 20px;font:600 15px system-ui;cursor:pointer;margin-top:20px;border-radius:4px}code{font-size:.8rem;overflow-wrap:anywhere}footer{margin-top:20px;color:#b7bfc1;font-size:.85rem}
+</style></head><body><main><h1>The Archive — mobile login check</h1><p>This test does not sign you in, change your game progress, or send any diagnostic data to a server. It only tests loading the public Firebase SDK and initializing a separate, temporary authentication instance.</p>
+<div id="status" role="status">Waiting for diagnostic JavaScript…</div><ol id="results"></ol><button type="button" id="copy">Copy report</button><button type="button" id="retry">Run again</button><footer>Diagnostic build: AR-D01 · A screenshot of the results is enough.</footer></main>
+<script>
+'use strict';
+const config={
+  apiKey:"AIzaSyAdev2v8RlteekJEjL5ccwUD5idW8IVUTc",
+  authDomain:"the-archive-2388a.firebaseapp.com",
+  projectId:"the-archive-2388a",
+  storageBucket:"the-archive-2388a.firebasestorage.app",
+  messagingSenderId:"752416034769",
+  appId:"1:752416034769:web:fdf1aa71cd4bd3f3cedaf0"
+};
+const base="https://www.gstatic.com/firebasejs/13.5.1/";
+const $=id=>document.getElementById(id), report=[], rows=new Map();
+function safeError(e){
+ const code=String(e?.code||e?.name||'UnknownError');
+ return /^[\w/-]{1,120}$/.test(code)?code:'UnknownError';
+}
+function add(id,label){
+ const li=document.createElement('li'),name=document.createElement('strong'),state=document.createElement('span'),detail=document.createElement('small');
+ name.textContent=label;state.textContent='WAIT';state.className='pending';li.append(name,state,detail);$('results').append(li);
+ rows.set(id,{label,state,detail});report.push({id,label,state:'WAIT',detail:''});
+}
+function set(id,state,detail=''){
+ const r=rows.get(id);r.state.textContent=state;r.state.className=state==='PASS'?'pass':state==='FAIL'||state==='TIMEOUT'?'fail':state==='SKIP'?'skip':'pending';r.detail.textContent=detail;
+ Object.assign(report.find(x=>x.id===id),{state,detail});
+}
+async function step(id,fn,limit=12000){
+ set(id,'RUNNING');let t,start=performance.now();
+ try{
+   const value=await Promise.race([Promise.resolve().then(fn),new Promise((_,reject)=>{t=setTimeout(()=>{const e=Error('timeout');e.code='timeout';reject(e)},limit)})]);
+   set(id,'PASS',Math.round(performance.now()-start)+' ms'+(typeof value==='string'?' — '+value:''));return {ok:true,value};
+ }catch(e){set(id,e?.code==='timeout'?'TIMEOUT':'FAIL',safeError(e)+' / '+Math.round(performance.now()-start)+' ms');return {ok:false}}
+ finally{clearTimeout(t)}
+}
+const tests=[['context','1. Browser context'],['local','2. Local storage'],['session','3. Session storage'],['app','4. Import firebase-app.js'],['auth','5. Import firebase-auth.js'],['init','6. Initialize isolated Firebase Auth'],['ready','7. Wait for Firebase authStateReady'],['resolver','8. Google sign-in resolver availability']];
+for(const [id,label] of tests)add(id,label);
+function testStorage(kind){const storage=window[kind];const key='archive-diag-'+Math.random().toString(36).slice(2);try{storage.setItem(key,'check');if(storage.getItem(key)!=='check')throw Error('unavailable')}finally{try{storage.removeItem(key)}catch{}}return 'temporary test key removed'}
+async function run(){
+ $('status').textContent='Running diagnostic…';
+ await step('context',()=>[window.isSecureContext?'HTTPS/secure':'NOT secure',navigator.onLine?'online':'offline',window.matchMedia('(display-mode: standalone)').matches?'standalone':'browser',navigator.serviceWorker?.controller?'service worker active':'no service worker'].join(' · '));
+ await step('local',()=>testStorage('localStorage'));
+ await step('session',()=>testStorage('sessionStorage'));
+ const [app,auth]=await Promise.all([step('app',()=>import(base+'firebase-app.js'),16000),step('auth',()=>import(base+'firebase-auth.js'),16000)]);
+ if(!app.ok||!auth.ok){for(const id of ['init','ready','resolver'])set(id,'SKIP','SDK import did not finish');$('status').textContent='Stopped: public SDK could not be imported.';return}
+ const mod=auth.value;
+ const authResult=await step('init',()=>{const instance=app.value.initializeApp(config,'archive-diagnostic-'+Date.now());return mod.initializeAuth(instance,{persistence:[mod.browserLocalPersistence,mod.browserSessionPersistence,mod.inMemoryPersistence]})});
+ if(!authResult.ok){set('ready','SKIP','Auth initialization failed');set('resolver','SKIP');$('status').textContent='Stopped: Auth initialization failed.';return}
+ await step('ready',()=>authResult.value.authStateReady(),15000);
+ await step('resolver',()=>{if(!mod.browserPopupRedirectResolver||typeof mod.signInWithPopup!=='function'||typeof mod.GoogleAuthProvider!=='function')throw Error('resolver missing');return 'available; no sign-in requested'});
+ $('status').textContent=report.some(r=>['FAIL','TIMEOUT'].includes(r.state))?'Finished with a failed check. Send a screenshot.':'All checks passed. Send a screenshot.';
+}
+$('copy').addEventListener('click',async()=>{const t=report.map(r=>r.label+': '+r.state+' '+r.detail).join('\n');try{await navigator.clipboard.writeText(t);$('copy').textContent='Copied'}catch{$('copy').textContent='Screenshot results instead'}});
+$('retry').addEventListener('click',()=>location.reload());
+run().catch(e=>$('status').textContent='Diagnostic error: '+safeError(e));
+</script></body></html>
