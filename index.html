@@ -471,9 +471,9 @@ function status(s,pending=false){
  const badge=$("archive-save-status");if(badge)badge.textContent=s;
 }
 function fail(e){error.textContent=e?.message||tr("تعذّر الاتصال. حاول مرة أخرى.","Connection failed. Please try again.");}
-function setBusy(value){working=value;login.disabled=value||!auth;guest.disabled=value;$("archive-sync").disabled=value;$("archive-logout").disabled=value;retry.disabled=value;}
+function setBusy(value){working=value;login.disabled=value||!authReady;guest.disabled=value;$("archive-sync").disabled=value;$("archive-logout").disabled=value;retry.disabled=value;}
 function openDialog(){
- error.textContent=initFailure?describeInitError(initFailure):"";
+ error.textContent=initFailure?describeInitError(initFailure):!authReady?initLoadingText():"";
  $("archive-entry-close").hidden=!started;
  $("archive-entry-options").hidden=mode==="account"&&started;
  $("archive-account-options").hidden=!(mode==="account"&&started);
@@ -511,7 +511,16 @@ async function loadAccount(u,importGuest=false){
 // Firebase's default mobile initializer may eagerly open an auth iframe. Wait
 // until the user asks to sign in; let Firebase choose available persistence.
 const installedApp=()=>window.matchMedia?.('(display-mode: standalone)')?.matches||navigator.standalone===true||window.matchMedia?.('(display-mode: fullscreen)')?.matches;
-let initStage='sdk', initFailure=null;
+const mobileAuth=()=>installedApp()||navigator.userAgentData?.mobile===true||/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent||'')||(/Macintosh/i.test(navigator.userAgent||'')&&navigator.maxTouchPoints>1);
+let initStage='sdk', initFailure=null, authReady=false;
+const initLoadingText=()=>tr("جارٍ تجهيز تسجيل الدخول إلى حسابك…","Preparing account sign-in…");
+function deadline(promise,ms,stage){
+ let timer;
+ return Promise.race([promise,new Promise((_,reject)=>{
+  timer=setTimeout(()=>{const e=new Error("Authentication initialization timed out");e.code=stage+'-timeout';reject(e)},ms);
+ })]).finally(()=>clearTimeout(timer));
+}
+
 function authErrorCode(e){
  const value=String(e?.code||e?.name||'unknown');
  return /^[a-zA-Z0-9_/-]{1,100}$/.test(value)?value:'unknown';
@@ -531,16 +540,18 @@ function renderInitError(e){
 async function initFirebase(){
  if(initializing)return initializing;
  initializing=(async()=>{
-  initStage='sdk';
-  const [app,authModule]=await Promise.all([import(CDN+"firebase-app.js"),import(CDN+"firebase-auth.js")]);
+  initStage='sdk';authReady=false;
+  if(dialog.open)error.textContent=initLoadingText();
+  const [app,authModule]=await deadline(Promise.all([import(CDN+"firebase-app.js"),import(CDN+"firebase-auth.js")]),20000,"sdk");
   mod=authModule;
   initStage='auth';
   const firebaseApp=app.getApps().length?app.getApp():app.initializeApp(config);
-  if(installedApp()){
-    // Local persistence first, then available database/session alternatives.
+  if(mobileAuth()){
+    // Local persistence was already used by the original mobile browser.
+    // Do not wait on IndexedDB or an eager cross-origin auth iframe on mobile.
     // The popup resolver is supplied at the click, not at boot time.
     try{
-      auth=mod.initializeAuth(firebaseApp,{persistence:[mod.browserLocalPersistence,mod.indexedDBLocalPersistence,mod.browserSessionPersistence,mod.inMemoryPersistence]});
+      auth=mod.initializeAuth(firebaseApp,{persistence:[mod.browserLocalPersistence,mod.browserSessionPersistence,mod.inMemoryPersistence]});
     }catch(e){
       if(e.code!=='auth/already-initialized')throw e;
       auth=mod.getAuth(firebaseApp);
@@ -550,14 +561,15 @@ async function initFirebase(){
     auth=mod.getAuth(firebaseApp);
   }
   initStage='session';
-  await auth.authStateReady();
-  if(!installedApp()){
-    try{await mod.setPersistence(auth,mod.browserLocalPersistence)}
+  await deadline(auth.authStateReady(),15000,"session");
+  if(!mobileAuth()){
+    try{await deadline(mod.setPersistence(auth,mod.browserLocalPersistence),5000,"persistence")}
     catch(e){console.warn("Preferred auth persistence unavailable:",authErrorCode(e))}
   }
-  initFailure=null;retry.hidden=true;
+  initFailure=null;authReady=true;retry.hidden=true;
+  if(error.textContent===initLoadingText())error.textContent="";
   return auth;
- })().catch(e=>{auth=null;mod=null;initializing=null;retry.hidden=false;throw e;});
+ })().catch(e=>{authReady=false;auth=null;mod=null;initializing=null;retry.hidden=false;throw e;});
  return initializing;
 }
 async function flush(){
@@ -597,7 +609,7 @@ async function switchGuest(){
  finally{setBusy(false);}
 }
 async function signIn(){
- if(working||!auth)return;
+ if(working||!authReady||!auth)return;
  setBusy(true);error.textContent="";
  try{
    const provider=new mod.GoogleAuthProvider();provider.setCustomParameters({prompt:"select_account"});
@@ -634,7 +646,7 @@ $("archive-entry-close").addEventListener("click",()=>dialog.close());
 dialog.addEventListener("cancel",e=>{if(!started||working)e.preventDefault()});
 $("archive-sync").addEventListener("click",synchronize);$("archive-logout").addEventListener("click",logout);
 retry.addEventListener("click",async()=>{
- if(initFailure&&initStage==='sdk'){location.reload();return}
+ if(initFailure&&(initStage==='sdk'||authErrorCode(initFailure).endsWith('-timeout'))){location.reload();return}
  error.textContent="";setBusy(true);
  try{
    await initFirebase();
@@ -664,7 +676,7 @@ const preferred=read(MODE);
 if(preferred==="guest"){select("guest",null);}
 else openDialog();
 initFirebase().then(async()=>{
- login.disabled=false;
+ login.disabled=working||!authReady;
  if(preferred!=="guest"&&!started&&(preferred==="account"||auth.currentUser)){
    if(auth.currentUser){
      setBusy(true);
