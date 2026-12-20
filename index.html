@@ -473,7 +473,7 @@ function status(s,pending=false){
 function fail(e){error.textContent=e?.message||tr("تعذّر الاتصال. حاول مرة أخرى.","Connection failed. Please try again.");}
 function setBusy(value){working=value;login.disabled=value||!auth;guest.disabled=value;$("archive-sync").disabled=value;$("archive-logout").disabled=value;retry.disabled=value;}
 function openDialog(){
- error.textContent="";
+ error.textContent=initFailure?describeInitError(initFailure):"";
  $("archive-entry-close").hidden=!started;
  $("archive-entry-options").hidden=mode==="account"&&started;
  $("archive-account-options").hidden=!(mode==="account"&&started);
@@ -508,15 +508,54 @@ async function loadAccount(u,importGuest=false){
  if(importGuest){remove(GUEST);remove(TOKEN);}
  return data;
 }
+// Firebase's default mobile initializer may eagerly open an auth iframe. Wait
+// until the user asks to sign in; let Firebase choose available persistence.
+const installedApp=()=>window.matchMedia?.('(display-mode: standalone)')?.matches||navigator.standalone===true||window.matchMedia?.('(display-mode: fullscreen)')?.matches;
+let initStage='sdk', initFailure=null;
+function authErrorCode(e){
+ const value=String(e?.code||e?.name||'unknown');
+ return /^[a-zA-Z0-9_/-]{1,100}$/.test(value)?value:'unknown';
+}
+function describeInitError(e){
+ const code=authErrorCode(e);
+ const message=initStage==='sdk'
+   ?tr("تعذّر تحميل مكتبة تسجيل الدخول. تحقق من الاتصال وأعد المحاولة.","The sign-in library could not load. Check your connection and try again.")
+   :tr("تعذّر تهيئة تسجيل الدخول في هذا المتصفح أو التطبيق. أعد المحاولة.","Sign-in could not initialize in this browser or app. Try again.");
+ return message+' ('+initStage+' · '+code+')';
+}
+function renderInitError(e){
+ initFailure=e;login.disabled=true;retry.hidden=false;
+ // Only a safe diagnostic identifier is displayed, never user tokens.
+ error.textContent=describeInitError(e);
+}
 async function initFirebase(){
  if(initializing)return initializing;
  initializing=(async()=>{
+  initStage='sdk';
   const [app,authModule]=await Promise.all([import(CDN+"firebase-app.js"),import(CDN+"firebase-auth.js")]);
   mod=authModule;
-  auth=mod.getAuth(app.initializeApp(config));
+  initStage='auth';
+  const firebaseApp=app.getApps().length?app.getApp():app.initializeApp(config);
+  if(installedApp()){
+    // Local persistence first, then available database/session alternatives.
+    // The popup resolver is supplied at the click, not at boot time.
+    try{
+      auth=mod.initializeAuth(firebaseApp,{persistence:[mod.browserLocalPersistence,mod.indexedDBLocalPersistence,mod.browserSessionPersistence,mod.inMemoryPersistence]});
+    }catch(e){
+      if(e.code!=='auth/already-initialized')throw e;
+      auth=mod.getAuth(firebaseApp);
+    }
+  }else{
+    // Preserve the established desktop/web behavior.
+    auth=mod.getAuth(firebaseApp);
+  }
+  initStage='session';
   await auth.authStateReady();
-  await mod.setPersistence(auth,mod.browserLocalPersistence);
-  retry.hidden=true;
+  if(!installedApp()){
+    try{await mod.setPersistence(auth,mod.browserLocalPersistence)}
+    catch(e){console.warn("Preferred auth persistence unavailable:",authErrorCode(e))}
+  }
+  initFailure=null;retry.hidden=true;
   return auth;
  })().catch(e=>{auth=null;mod=null;initializing=null;retry.hidden=false;throw e;});
  return initializing;
@@ -562,7 +601,7 @@ async function signIn(){
  setBusy(true);error.textContent="";
  try{
    const provider=new mod.GoogleAuthProvider();provider.setCustomParameters({prompt:"select_account"});
-   const r=await mod.signInWithPopup(auth,provider);
+   const r=await mod.signInWithPopup(auth,provider,mod.browserPopupRedirectResolver);
    try{await loadAccount(r.user,transfer.checked&&guestHas());}
    catch(e){await mod.signOut(auth).catch(()=>{});throw e;}
    select("account",r.user);
@@ -570,6 +609,8 @@ async function signIn(){
    if(e.code==="IMPORT_INVALID"){transfer.checked=false;}
    if(e.code==="auth/popup-blocked")error.textContent=tr("المتصفح منع نافذة تسجيل الدخول. اسمح بالنوافذ المنبثقة ثم أعد المحاولة.","The browser blocked the sign-in window. Allow pop-ups and try again.");
    else if(e.code==="auth/unauthorized-domain")error.textContent=tr("هذا النطاق غير مصرح به في Firebase Authentication.","This domain is not authorised in Firebase Authentication.");
+   else if(e.code==="auth/web-storage-unsupported"||e.code==="auth/operation-not-supported-in-this-environment")
+     error.textContent=tr("هذا المتصفح لا يدعم تخزين جلسة تسجيل الدخول. افتح الموقع في Chrome أو Safari وحاول مرة أخرى.","This browser cannot store the sign-in session. Open the website in Chrome or Safari and try again.")+" ("+authErrorCode(e)+")";
    else fail(e);
  }finally{setBusy(false);}
 }
@@ -592,7 +633,17 @@ login.addEventListener("click",signIn);guest.addEventListener("click",switchGues
 $("archive-entry-close").addEventListener("click",()=>dialog.close());
 dialog.addEventListener("cancel",e=>{if(!started||working)e.preventDefault()});
 $("archive-sync").addEventListener("click",synchronize);$("archive-logout").addEventListener("click",logout);
-retry.addEventListener("click",async()=>{error.textContent="";try{await initFirebase();login.disabled=false;retry.hidden=true;if(!started&&preferred==="account"&&auth.currentUser){setBusy(true);await loadAccount(auth.currentUser);select("account",auth.currentUser);}}catch(e){retry.hidden=false;fail(e)}finally{setBusy(false)}});
+retry.addEventListener("click",async()=>{
+ if(initFailure&&initStage==='sdk'){location.reload();return}
+ error.textContent="";setBusy(true);
+ try{
+   await initFirebase();
+   if(!started&&preferred!=="guest"&&auth.currentUser){
+     await loadAccount(auth.currentUser);select("account",auth.currentUser);
+   }
+ }catch(e){if(!auth)renderInitError(e);else{retry.hidden=false;fail(e)}}
+ finally{setBusy(false)}
+});
 window.addEventListener("online",flush);
 document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="hidden")flush()});
 window.ArchiveAccount={ready,
@@ -614,14 +665,14 @@ if(preferred==="guest"){select("guest",null);}
 else openDialog();
 initFirebase().then(async()=>{
  login.disabled=false;
- if(preferred==="account"&&!started){
+ if(preferred!=="guest"&&!started&&(preferred==="account"||auth.currentUser)){
    if(auth.currentUser){
      setBusy(true);
      try{await loadAccount(auth.currentUser);select("account",auth.currentUser);}
      catch(e){fail(e);retry.hidden=false;}finally{setBusy(false);}
    }else error.textContent=tr("انتهت جلسة الحساب، سجل الدخول للمتابعة.","Your account session expired. Sign in to continue.");
  }
-}).catch(()=>{if(!started)fail(new Error(tr("تعذّر تحميل خدمة Google. يمكنك المتابعة كضيف.","Google sign-in could not load. You can continue as a guest.")));});
+}).catch(e=>{renderInitError(e);});
 })();
 
 /* Individual evidence facsimiles. All text is derived from an unlocked evidence
