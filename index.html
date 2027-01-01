@@ -647,7 +647,9 @@ const mobileAuth=()=>installedApp()||navigator.userAgentData?.mobile===true||/An
 let initStage='sdk', initFailure=null, authReady=false;
 const googlePanel=$("archive-google-mobile"),googleHost=$("archive-google-button"),googleCaption=$("archive-google-caption"),googleLoading=$("archive-google-loading"),googleStatus=$("archive-google-status");
 let googleSDK=null,googleLoad=null,googleInitialized=false,googleRenderKey="",googleAttempt=false,googleNotice=null,googleError=false,googleButtonState="",googleButtonGeneration=0;
-googlePanel.hidden=false;login.classList.add("entry-alt-google");setGoogleLabels();
+googlePanel.hidden=!mobileAuth();
+if(mobileAuth())login.classList.add("entry-alt-google");
+setGoogleLabels();
 function clearGoogleHost(){if(typeof googleHost.replaceChildren==="function")googleHost.replaceChildren();else googleHost.textContent="";}
 function googleMessage(message){error.textContent=message;googleStatus.textContent=message;}
 function clearGoogleAttempt(){
@@ -683,11 +685,11 @@ function setGoogleLabels(){
  googleCaption.textContent=tr("احفظ تقدمك وأدلتك وملاحظاتك وأكمل من جهاز آخر.","Save your progress, evidence and notes across devices.");
  googleLoading.textContent=tr("جارٍ تجهيز زر Google…","Preparing Google sign-in…");
  const b=login.querySelector("b"),small=login.querySelector("small");
- if(b)b.textContent=tr("فتح نافذة Google بديلة","Open Google sign-in another way");
- if(small)small.textContent=tr("إذا لم يعمل الزر أعلاه، جرب هذه الطريقة. افتح الموقع مباشرة في Safari أو Chrome إذا كنت داخل تطبيق آخر.","If the button above does not work, try this method. If you are inside another app, open the site directly in Safari or Chrome.");
+ if(b)b.textContent=mobileAuth()?tr("فتح نافذة Google بديلة","Open Google sign-in another way"):tr("تسجيل الدخول باستخدام Google","Sign in with Google");
+ if(small)small.textContent=mobileAuth()?tr("إذا لم يعمل الزر أعلاه، جرب هذه الطريقة. افتح الموقع مباشرة في Safari أو Chrome إذا كنت داخل تطبيق آخر.","If the button above does not work, try this method. If you are inside another app, open the site directly in Safari or Chrome."):tr("احفظ تقدمك وأدلتك وملاحظاتك وأكمل من جهاز آخر.","Save your progress, evidence and notes across devices.");
 }
 function googleCanSignIn(){
- return googleChoice.open&&dialog.open&&!$("archive-entry-options").hidden&&authReady&&auth&&!working;
+ return mobileAuth()&&googleChoice.open&&dialog.open&&!$("archive-entry-options").hidden&&authReady&&auth&&!working;
 }
 function loadGoogleSDK(){
  if(window.google?.accounts?.id)return Promise.resolve(window.google.accounts.id);
@@ -719,7 +721,8 @@ function googleClicked(){
 }
 async function refreshMobileGoogle(force=false){
  setGoogleLabels();
- if(!googleCanSignIn())return;
+ // Keep the previously working desktop Firebase flow isolated from Google GIS.
+ if(!mobileAuth()||!googleCanSignIn())return;
  if(force){googleRenderKey="";googleButtonState="";clearGoogleAttempt();clearGoogleHost();googleError=false;}
  try{
   googleLoading.hidden=!!googleRenderKey;
@@ -882,7 +885,7 @@ async function signIn(){
  if(working||!authReady||!auth||!dialog.open||!googleChoice.open||$("archive-entry-options").hidden)return;
  // The Firebase popup is also available as a separate, user-activated fallback on mobile.
  clearGoogleAttempt();googleButtonState="";googleRenderKey="";
- clearGoogleHost();
+ if(mobileAuth())clearGoogleHost();
  setBusy(true);popupInFlight=true;
  googleMessage(tr("جارٍ فتح تسجيل الدخول باستخدام Google…","Opening Google sign-in…"));
  // Unlike timing out a popup promise, this only exposes a safe reload option.
@@ -1005,7 +1008,7 @@ dialog.addEventListener("cancel",e=>{if(!started||working)e.preventDefault()});
 $("archive-sync").addEventListener("click",onlyAccount(synchronize));$("archive-logout").addEventListener("click",onlyAccount(logout));
 retry.addEventListener("click",onlyAccount(async()=>{
  if(popupInFlight){location.reload();return}
- if(googleChoice.open&&authReady&&(googleAttempt||googleError||!googleRenderKey||error.textContent)){
+ if(mobileAuth()&&googleChoice.open&&authReady&&(googleAttempt||googleError||!googleRenderKey||error.textContent)){
   if(!working){googleMessage("");await refreshMobileGoogle(true);}
   return;
  }
